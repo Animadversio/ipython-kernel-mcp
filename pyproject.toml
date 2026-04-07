@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ipython-kernel-mcp"
+version = "0.1.0"
+description = "MCP server exposing a persistent IPython kernel to Claude Code and other MCP clients"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp[cli]>=1.0.0",
+    "ipython>=8.0.0",
+    "nbformat>=5.0.0",
+    "nbconvert>=7.0.0",
+    "pillow>=9.0.0",
+]
+
+[project.scripts]
+ipython-kernel-mcp = "ipython_kernel_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ipython_kernel_mcp"]
