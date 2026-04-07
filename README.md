@@ -1,58 +1,51 @@
 # ipython-kernel-mcp
 
-An MCP server that exposes a persistent IPython kernel to Claude Code (and any other MCP client). Claude can execute Python interactively, inspect variables, and export the session as a Jupyter notebook.
+An MCP server that exposes a **persistent IPython kernel** to Claude Code (and any MCP client).
+Claude can execute Python interactively, inspect variables, switch conda environments on the fly,
+and export the session as a Jupyter notebook.
 
-Inspired by [GPT-Auto-Data-Analytics](https://github.com/Animadversio/GPT-Auto-Data-Analytics) — ported from OpenAI function-calling to the MCP standard.
+Inspired by [GPT-Auto-Data-Analytics](https://github.com/Animadversio/GPT-Auto-Data-Analytics) —
+the tool-calling loop from that project, ported from OpenAI function-calling to the MCP standard
+so it works natively with Claude Code and any MCP-compatible agent.
 
 ## Why
 
-- Variables and imports **persist** across tool calls — no need to re-run setup code
-- Claude sees **plots as images** natively (no separate vision API needed)
-- Sessions export cleanly to `.ipynb` / HTML / PDF
-- Works with any MCP client, any OS
+| Pain point | How this helps |
+|---|---|
+| Variables lost between tool calls | Kernel state persists for the whole session |
+| Plots not visible to the agent | Images returned as native MCP image content |
+| Hard to share results | `kernel_save_notebook` exports `.ipynb` / HTML / PDF |
+| Locked to one Python env | `kernel_use_env('myenv')` switches conda envs on the fly |
+| Session lost when Claude exits | Attach to a running JupyterLab kernel for persistence |
 
-## Default Environment
+## How it works
 
-The MCP server is registered to use the `torch` conda environment by default.
-PyTorch, numpy, matplotlib, pandas and other ML libraries are available immediately.
+```
+Claude Code
+  └── MCP client
+        └── ipython-kernel-mcp (this server)
+              ├── mode: in-process  →  IPython InteractiveShell (default, fresh each session)
+              └── mode: attached    →  Jupyter kernel via jupyter_client
+                    ├── kernel_use_env('myenv')  →  launches kernel in any conda env
+                    └── kernel_attach(id)         →  connects to running JupyterLab kernel
+```
 
 ## Tools
 
-| Tool | Mode | Description |
-|------|------|-------------|
-| `kernel_exec(code)` | both | Run Python, get stdout + rich outputs + images |
-| `kernel_inspect(var_name)` | both | `repr()` of any variable |
-| `kernel_list_vars()` | both | Show all variables and their types |
-| `kernel_status()` | both | Show active mode, env, and execution count |
-| `kernel_restart()` | both | Clear all state |
-| `kernel_list_envs()` | — | List all available conda/mamba environments |
-| `kernel_use_env(env_name)` | — | Start a kernel in a different conda env |
-| `kernel_add_markdown(text)` | in-process | Insert a markdown note into the notebook |
-| `kernel_save_notebook(path)` | in-process | Export session as `.ipynb` |
-| `kernel_list_running()` | attach | List running Jupyter kernels |
-| `kernel_attach(kernel_id)` | attach | Attach to an existing Jupyter kernel |
-| `kernel_detach()` | attach | Return to default torch kernel |
-
-## Switching Conda Environments
-
-The agent can switch environments on the fly without any user action:
-
-```
-# See what's available
-kernel_list_envs()
-
-# Switch to base env
-kernel_use_env('base')
-
-# Switch to any other env
-kernel_use_env('oi')
-
-# Return to default torch env
-kernel_detach()
-```
-
-`kernel_use_env` starts a fresh Jupyter kernel subprocess in the target env and
-auto-attaches. The target env must have `ipykernel` installed.
+| Tool | Description |
+|------|-------------|
+| `kernel_exec(code)` | Run Python — stdout, rich text, and plots returned as images |
+| `kernel_inspect(var_name)` | `repr()` of any variable in the kernel namespace |
+| `kernel_list_vars()` | Show all user-defined variables and their types |
+| `kernel_status()` | Current mode, active env, and execution count |
+| `kernel_restart()` | Clear all variables and history |
+| `kernel_add_markdown(text)` | Insert a markdown cell into the exported notebook |
+| `kernel_save_notebook(path, save_html, save_pdf)` | Export session as `.ipynb` |
+| `kernel_list_envs()` | List all conda/mamba environments on this machine |
+| `kernel_use_env(env_name)` | Start a kernel in a named conda env and auto-attach |
+| `kernel_list_running()` | List running Jupyter kernels (for JupyterLab attach) |
+| `kernel_attach(kernel_id)` | Attach to an existing running Jupyter kernel |
+| `kernel_detach()` | Disconnect and return to in-process mode |
 
 ## Installation
 
@@ -62,53 +55,22 @@ cd ipython-kernel-mcp
 pip install -e .
 ```
 
-Or with uv (recommended):
+To install inside a specific conda environment (recommended — the server then runs in that env by default):
+
 ```bash
-uv pip install -e .
+conda activate myenv
+pip install -e /path/to/ipython-kernel-mcp
 ```
 
 ## Connecting to Claude Code
 
-Add to your Claude Code MCP config (`~/.claude/mcp_servers.json` or via `claude mcp add`):
+**Quickest way** — use the `claude` CLI to register globally (user scope = all projects):
 
-```json
-{
-  "mcpServers": {
-    "ipython-kernel": {
-      "command": "ipython-kernel-mcp",
-      "args": []
-    }
-  }
-}
+```bash
+claude mcp add --scope user ipython-kernel /path/to/env/bin/ipython-kernel-mcp
 ```
 
-Or if using `uv` / without installing globally:
-```json
-{
-  "mcpServers": {
-    "ipython-kernel": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/ipython-kernel-mcp", "ipython-kernel-mcp"]
-    }
-  }
-}
-```
-
-Then restart Claude Code. The tools appear as `mcp__ipython-kernel__kernel_exec` etc.
-
-## Example session
-
-```
-You: Load the CSV at ~/data/results.csv and show me a summary
-Claude: [calls kernel_exec] → imports pandas, loads df, prints df.describe()
-Claude: [calls kernel_exec] → plots a histogram, returns image
-Claude: [calls kernel_add_markdown] → "## Distribution Analysis"
-Claude: [calls kernel_save_notebook("analysis.ipynb", save_html=True)]
-```
-
-## Using with a specific Python environment
-
-To use a specific conda env or virtualenv, point to that env's Python:
+**Manual config** — add to `~/.claude.json` or a project `.mcp.json`:
 
 ```json
 {
@@ -120,19 +82,68 @@ To use a specific conda env or virtualenv, point to that env's Python:
 }
 ```
 
-Or with conda:
-```json
-{
-  "mcpServers": {
-    "ipython-kernel": {
-      "command": "conda",
-      "args": ["run", "-n", "myenv", "ipython-kernel-mcp"]
-    }
-  }
-}
+Restart Claude Code. Tools appear as `mcp__ipython-kernel__kernel_exec` etc.
+
+### Using a specific conda environment as the default
+
+Install the package into that env and point the MCP command at its binary:
+
+```bash
+# Install into your preferred env
+conda activate torch
+pip install -e /path/to/ipython-kernel-mcp
+
+# Register
+claude mcp add --scope user ipython-kernel \
+  ~/miniforge3/envs/torch/bin/ipython-kernel-mcp
+```
+
+The server (and the in-process kernel) then run entirely inside that environment.
+
+### Switching envs without restarting Claude Code
+
+Once registered, the agent can switch environments mid-session using `kernel_use_env`:
+
+```
+User:   analyze this dataset — it needs torch and sklearn
+Claude: [calls kernel_list_envs()]        → sees: base, torch, ml-env
+Claude: [calls kernel_use_env('torch')]   → starts kernel in torch env
+Claude: [calls kernel_exec('import torch; print(torch.__version__)')]  → 2.x.x
+Claude: [calls kernel_exec('..analysis code..')]
+Claude: [calls kernel_save_notebook('results.ipynb')]
+```
+
+The target env needs `ipykernel` installed (`conda install ipykernel`).
+
+## Attach to a running JupyterLab kernel
+
+This lets kernel state **persist across Claude Code sessions**:
+
+1. Start JupyterLab in your env and run some cells to set up your data
+2. In Claude Code: `kernel_list_running()` → see the kernel ID
+3. `kernel_attach('<kernel_id>')` → Claude now operates in your live kernel
+4. Close and reopen Claude Code — re-attach to pick up where you left off
+
+## Example session
+
+```
+You:    Load ~/data/experiment.csv and give me a statistical summary with plots
+
+Claude: [kernel_exec] import pandas as pd; df = pd.read_csv('~/data/experiment.csv')
+Claude: [kernel_exec] df.describe()                    → table output
+Claude: [kernel_exec] df.hist(figsize=(12,8))          → 📊 image returned
+Claude: [kernel_add_markdown] "## Distribution Analysis"
+Claude: [kernel_exec] df.corr()                        → correlation matrix
+Claude: [kernel_save_notebook] 'experiment_analysis.ipynb', save_html=True
+→ opens in browser, all code + outputs + plots included
 ```
 
 ## Requirements
 
-- Python >= 3.10
-- `mcp[cli]`, `ipython`, `nbformat`, `nbconvert`, `pillow`
+- Python ≥ 3.10
+- `mcp[cli]` ≥ 1.0, `ipython` ≥ 8.0, `nbformat`, `nbconvert`, `pillow`
+- Target conda envs need `ipykernel` for `kernel_use_env`
+
+## Supported platforms
+
+Tested on macOS. Should work on Linux. Windows support untested (paths use `/`).
