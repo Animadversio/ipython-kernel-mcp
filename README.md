@@ -147,3 +147,19 @@ Claude: [kernel_save_notebook] 'experiment_analysis.ipynb', save_html=True
 ## Supported platforms
 
 Tested on macOS. Should work on Linux. Windows support untested (paths use `/`).
+
+---
+
+## Inspiration & lineage
+
+This project is inspired by and ported from
+[GPT-Auto-Data-Analytics](https://github.com/Animadversio/GPT-Auto-Data-Analytics/tree/main).
+
+That project built a local code-interpreter loop using OpenAI function-calling:
+an LLM agent writes Python, executes it in a live IPython kernel, reads the output,
+and iterates — with vision API support for interpreting generated plots.
+
+This repo takes the same core idea and ports it to the
+[MCP (Model Context Protocol)](https://modelcontextprotocol.io) standard so it works
+natively with Claude Code and any MCP-compatible agent, without a custom tool loop.
+Claude's own agent loop handles the iteration; the kernel is just exposed as tools.
