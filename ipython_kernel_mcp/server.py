@@ -18,18 +18,37 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import TextContent, ImageContent
 
 from ipython_kernel_mcp.kernel import IPythonKernel
-from ipython_kernel_mcp.jupyter_attach import JupyterAttachedKernel, list_running_kernels
+from ipython_kernel_mcp.jupyter_attach import (
+    JupyterAttachedKernel,
+    list_running_kernels,
+    list_conda_envs,
+    launch_kernel_in_env,
+)
 
 mcp = FastMCP(
     "ipython-kernel",
     instructions=(
-        "You have access to a persistent IPython kernel. "
-        "By default a fresh in-process kernel starts with the MCP server. "
-        "Use kernel_list_running to see running Jupyter kernels you can attach to. "
-        "Use kernel_attach to connect to one — state then persists across sessions. "
-        "Use kernel_exec to run Python code — variables and imports persist across calls. "
-        "Use kernel_inspect / kernel_list_vars to explore kernel state. "
-        "Use kernel_save_notebook to export the in-process session as a .ipynb file."
+        "You have access to a persistent IPython kernel for interactive Python execution.\n\n"
+        "DEFAULT ENV: This MCP server runs in the 'torch' conda environment (PyTorch, numpy, "
+        "matplotlib, pandas, and ML libraries are available by default).\n\n"
+        "SWITCHING ENVS: Call kernel_use_env('env_name') to switch to any conda environment "
+        "on this machine. This starts a fresh kernel in that env and auto-attaches. "
+        "Call kernel_list_envs() to see all available conda environments. "
+        "Call kernel_detach() to return to the default torch env.\n\n"
+        "ATTACH TO EXISTING KERNEL: If the user has a JupyterLab session running, "
+        "call kernel_list_running() to see live kernels, then kernel_attach(kernel_id) "
+        "to connect — state persists across Claude Code sessions.\n\n"
+        "TOOLS SUMMARY:\n"
+        "- kernel_exec(code): run Python, get stdout + images\n"
+        "- kernel_inspect(var): repr() of any variable\n"
+        "- kernel_list_vars(): show all variables\n"
+        "- kernel_use_env(env_name): switch to a conda env\n"
+        "- kernel_list_envs(): show available conda envs\n"
+        "- kernel_save_notebook(path): export session as .ipynb\n"
+        "- kernel_list_running(): see running Jupyter kernels\n"
+        "- kernel_attach(id): attach to a running kernel\n"
+        "- kernel_detach(): go back to default (torch) kernel\n"
+        "- kernel_status(): show current mode and env\n"
     ),
 )
 
@@ -37,6 +56,7 @@ mcp = FastMCP(
 
 _inprocess: IPythonKernel | None = None
 _attached: JupyterAttachedKernel | None = None
+_managed_km = None  # KernelManager for kernels we launched via kernel_use_env
 
 
 def _get_inprocess() -> IPythonKernel:
@@ -127,16 +147,20 @@ def kernel_list_vars() -> str:
 
 @mcp.tool()
 def kernel_status() -> str:
-    """Show which mode is active (in-process or attached) and basic info."""
+    """Show which mode and env is active, plus execution count."""
     if _in_attach_mode():
+        managed = _managed_km is not None
+        mode = "managed (kernel_use_env)" if managed else "attached (external JupyterLab)"
         return (
-            f"Mode: attached\n"
+            f"Mode: {mode}\n"
             f"Connection file: {_attached.connection_file}\n"
             f"Executions this session: {_attached.execution_count}"
         )
     k = _get_inprocess()
+    import sys
     return (
-        f"Mode: in-process\n"
+        f"Mode: in-process (default torch env)\n"
+        f"Python: {sys.executable}\n"
         f"Executions this session: {k.execution_count}\n"
         f"Notebook cells: {len(k.cells)}"
     )
@@ -269,17 +293,86 @@ def kernel_attach(kernel_id_or_connection_file: str) -> str:
 
 
 @mcp.tool()
+def kernel_list_envs() -> str:
+    """
+    List all conda/mamba environments available on this machine with their Python paths.
+    Use kernel_use_env(env_name) to switch to any of them.
+    The default env is 'torch'.
+    """
+    envs = list_conda_envs()
+    if not envs:
+        return "No conda environments found."
+    lines = [f"{'Name':<20} Python"]
+    lines.append("-" * 50)
+    for e in envs:
+        lines.append(f"{e['name']:<20} {e['python']}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def kernel_use_env(env_name: str) -> str:
+    """
+    Start a fresh kernel in a named conda environment and attach to it.
+    Requires ipykernel to be installed in that environment.
+    Use kernel_list_envs() to see available environments.
+    Examples: kernel_use_env('torch'), kernel_use_env('base'), kernel_use_env('oi')
+    Call kernel_detach() to return to the default torch kernel.
+    """
+    global _attached, _managed_km
+
+    # Stop previously managed kernel if any
+    if _managed_km is not None:
+        try:
+            _managed_km.shutdown_kernel(now=True)
+        except Exception:
+            pass
+        _managed_km = None
+
+    if _attached is not None:
+        try:
+            _attached.close()
+        except Exception:
+            pass
+        _attached = None
+
+    try:
+        _attached, _managed_km = launch_kernel_in_env(env_name)
+    except Exception as e:
+        return f"Failed to start kernel in env '{env_name}': {e}"
+
+    # Quick sanity check
+    stdout, _, _, success, err = _attached.exec(
+        "import sys; print(sys.executable); print(sys.version.split()[0])"
+    )
+    python_info = stdout.strip() if success else f"(check failed: {err})"
+    return (
+        f"Kernel started in conda env '{env_name}'.\n"
+        f"Python: {python_info}\n"
+        f"Call kernel_detach() to return to the default torch kernel."
+    )
+
+
+@mcp.tool()
 def kernel_detach() -> str:
     """
-    Detach from the attached Jupyter kernel and switch back to in-process mode.
-    The remote kernel keeps running — only the connection is closed.
+    Detach from the current attached/managed kernel and return to the default
+    in-process torch kernel.
+    If the kernel was launched via kernel_use_env, it will be shut down.
+    If attached to an external JupyterLab kernel, only the connection is closed.
     """
-    global _attached
+    global _attached, _managed_km
     if not _in_attach_mode():
-        return "Not currently attached to any kernel."
+        return "Not currently attached to any kernel. Already in default (torch) in-process mode."
     _attached.close()
     _attached = None
-    return "Detached. Now using in-process IPython kernel."
+    if _managed_km is not None:
+        try:
+            _managed_km.shutdown_kernel(now=True)
+        except Exception:
+            pass
+        _managed_km = None
+        return "Managed kernel shut down. Back to default in-process torch kernel."
+    return "Detached. Back to default in-process torch kernel."
 
 
 # --- Entry point ------------------------------------------------------

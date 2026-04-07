@@ -11,16 +11,48 @@ Inspired by [GPT-Auto-Data-Analytics](https://github.com/Animadversio/GPT-Auto-D
 - Sessions export cleanly to `.ipynb` / HTML / PDF
 - Works with any MCP client, any OS
 
+## Default Environment
+
+The MCP server is registered to use the `torch` conda environment by default.
+PyTorch, numpy, matplotlib, pandas and other ML libraries are available immediately.
+
 ## Tools
 
-| Tool | Description |
-|------|-------------|
-| `kernel_exec(code)` | Run Python, get stdout + rich outputs + images |
-| `kernel_inspect(var_name)` | `repr()` of any variable |
-| `kernel_list_vars()` | Show all variables and their types |
-| `kernel_add_markdown(text)` | Insert a markdown note into the notebook |
-| `kernel_restart()` | Clear all state |
-| `kernel_save_notebook(path, save_html, save_pdf)` | Export session as `.ipynb` |
+| Tool | Mode | Description |
+|------|------|-------------|
+| `kernel_exec(code)` | both | Run Python, get stdout + rich outputs + images |
+| `kernel_inspect(var_name)` | both | `repr()` of any variable |
+| `kernel_list_vars()` | both | Show all variables and their types |
+| `kernel_status()` | both | Show active mode, env, and execution count |
+| `kernel_restart()` | both | Clear all state |
+| `kernel_list_envs()` | — | List all available conda/mamba environments |
+| `kernel_use_env(env_name)` | — | Start a kernel in a different conda env |
+| `kernel_add_markdown(text)` | in-process | Insert a markdown note into the notebook |
+| `kernel_save_notebook(path)` | in-process | Export session as `.ipynb` |
+| `kernel_list_running()` | attach | List running Jupyter kernels |
+| `kernel_attach(kernel_id)` | attach | Attach to an existing Jupyter kernel |
+| `kernel_detach()` | attach | Return to default torch kernel |
+
+## Switching Conda Environments
+
+The agent can switch environments on the fly without any user action:
+
+```
+# See what's available
+kernel_list_envs()
+
+# Switch to base env
+kernel_use_env('base')
+
+# Switch to any other env
+kernel_use_env('oi')
+
+# Return to default torch env
+kernel_detach()
+```
+
+`kernel_use_env` starts a fresh Jupyter kernel subprocess in the target env and
+auto-attaches. The target env must have `ipykernel` installed.
 
 ## Installation
 

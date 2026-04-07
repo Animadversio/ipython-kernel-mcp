@@ -7,9 +7,11 @@ or a standalone Jupyter server, preserving state across Claude Code sessions.
 import glob
 import json
 import os
+import subprocess
 
 import jupyter_core.paths
 from jupyter_client import BlockingKernelClient
+from jupyter_client.manager import KernelManager
 
 
 class JupyterAttachedKernel:
@@ -106,3 +108,115 @@ def list_running_kernels() -> list[dict]:
         except Exception:
             pass
     return kernels
+
+
+def _real_home() -> str:
+    """Return the real home directory from /etc/passwd, ignoring $HOME overrides."""
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except Exception:
+        return os.path.expanduser("~")
+
+
+def _conda_roots() -> list[str]:
+    """Common conda/mamba root locations to search, in priority order."""
+    home = _real_home()
+    return [
+        os.path.join(home, "miniforge3"),
+        os.path.join(home, "mambaforge"),
+        os.path.join(home, "miniconda3"),
+        os.path.join(home, "anaconda3"),
+        "/opt/homebrew/Caskroom/miniforge/base",
+        "/opt/conda",
+    ]
+
+
+def find_conda_env_python(env_name: str) -> str:
+    """
+    Return the Python binary path for a named conda environment.
+    Searches common conda root locations.
+    Raises ValueError if not found.
+    """
+    roots = _conda_roots()
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        if env_name == "base":
+            python = os.path.join(root, "bin", "python")
+        else:
+            python = os.path.join(root, "envs", env_name, "bin", "python")
+        if os.path.isfile(python):
+            return python
+
+    # Fallback: ask conda directly
+    home = _real_home()
+    for conda_bin in ["conda", os.path.join(home, "miniforge3", "bin", "conda")]:
+        try:
+            result = subprocess.run(
+                [conda_bin, "env", "list", "--json"],
+                capture_output=True, text=True, timeout=10
+            )
+            if result.returncode == 0:
+                envs = json.loads(result.stdout).get("envs", [])
+                for env_path in envs:
+                    if os.path.basename(env_path) == env_name or \
+                       (env_name == "base" and env_path == envs[0]):
+                        python = os.path.join(env_path, "bin", "python")
+                        if os.path.isfile(python):
+                            return python
+        except Exception:
+            pass
+
+    raise ValueError(
+        f"Conda env '{env_name}' not found. "
+        f"Searched roots: {[r for r in roots if os.path.isdir(r)]}"
+    )
+
+
+def list_conda_envs() -> list[dict]:
+    """
+    List all available conda environments with their Python paths.
+    """
+    envs = []
+    for root in _conda_roots():
+        if not os.path.isdir(root):
+            continue
+        # base env
+        base_python = os.path.join(root, "bin", "python")
+        if os.path.isfile(base_python):
+            envs.append({"name": "base", "python": base_python, "root": root})
+        # named envs
+        envs_dir = os.path.join(root, "envs")
+        if os.path.isdir(envs_dir):
+            for name in sorted(os.listdir(envs_dir)):
+                python = os.path.join(envs_dir, name, "bin", "python")
+                if os.path.isfile(python):
+                    envs.append({"name": name, "python": python, "root": root})
+        break  # use first found conda root
+    return envs
+
+
+def launch_kernel_in_env(env_name: str) -> tuple["JupyterAttachedKernel", KernelManager]:
+    """
+    Start a fresh Jupyter kernel using the Python from a named conda environment,
+    then return a connected JupyterAttachedKernel and the KernelManager.
+
+    The KernelManager must be kept alive (store it) or the kernel subprocess dies.
+    Requires ipykernel to be installed in the target env.
+    """
+    python_path = find_conda_env_python(env_name)
+
+    km = KernelManager()
+    km.kernel_cmd = [python_path, "-m", "ipykernel_launcher", "-f", "{connection_file}"]
+    km.start_kernel()
+
+    client = km.client()
+    client.start_channels()
+    client.wait_for_ready(timeout=30)
+
+    attached = JupyterAttachedKernel.__new__(JupyterAttachedKernel)
+    attached.connection_file = km.connection_file
+    attached.client = client
+    attached.execution_count = 0
+    return attached, km
